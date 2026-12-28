@@ -127,6 +127,31 @@ func TestFetcher_RejectsHostResolvingToPrivateIP(t *testing.T) {
 	}
 }
 
+func TestFetcher_RejectsDNSRebindingAtDial(t *testing.T) {
+	original := lookupIP
+	defer func() { lookupIP = original }()
+	var calls int
+	lookupIP = func(host string) ([]net.IP, error) {
+		calls++
+		if calls == 1 {
+			return []net.IP{net.ParseIP("93.184.216.34")}, nil
+		}
+		return []net.IP{net.ParseIP("127.0.0.1")}, nil
+	}
+
+	fetcher := NewFetcher(10*time.Second, 10*1024*1024)
+	_, err := fetcher.Fetch("http://rebind.test/")
+	if err == nil {
+		t.Fatal("expected DNS rebinding target to be rejected before dialing")
+	}
+	if !errors.Is(err, ErrDisallowedHost) {
+		t.Fatalf("expected disallowed host error, got %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected validation and dial-time DNS lookups, got %d", calls)
+	}
+}
+
 func TestFetcher_RedirectToPrivateHostBlocked(t *testing.T) {
 	fetcher := NewFetcher(10*time.Second, 10*1024*1024)
 

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -18,8 +19,6 @@ var (
 )
 
 // lookupIP resolves hostnames; a variable so tests can stub DNS.
-// Note: validating at request time leaves a DNS-rebinding TOCTOU window
-// between validation and fetch; accepted as out of scope for this proxy.
 var lookupIP = net.LookupIP
 
 // disallowedCIDRs are IPv4 special-use ranges not covered by the net.IP helpers
@@ -56,8 +55,14 @@ type Fetcher struct {
 // NewFetcher creates a new URL fetcher with specified timeout and max response size
 func NewFetcher(timeout time.Duration, maxSize int64) *Fetcher {
 	f := &Fetcher{maxSize: maxSize}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// The SSRF guard applies to the destination we dial. An outbound proxy
+	// would hide that destination from the dialer and bypass the guard.
+	transport.Proxy = nil
+	transport.DialContext = f.dialContext
 	f.client = &http.Client{
-		Timeout: timeout,
+		Timeout:   timeout,
+		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("too many redirects")
@@ -68,6 +73,39 @@ func NewFetcher(timeout time.Duration, maxSize int64) *Fetcher {
 		},
 	}
 	return f
+}
+
+// dialContext resolves and validates the destination immediately before the
+// connection. This closes the DNS-rebinding window between ValidateURL and the
+// actual network dial. The URL remains unchanged, so HTTP Host and TLS SNI use
+// the original hostname while the socket connects to the validated IP.
+func (f *Fetcher) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("invalid dial address: %w", err)
+	}
+
+	ips, err := resolveHost(host)
+	if err != nil {
+		return nil, err
+	}
+	dialer := net.Dialer{}
+	var lastErr error
+	for _, ip := range ips {
+		if !f.AllowPrivate && isPrivateOrInternal(ip) {
+			lastErr = fmt.Errorf("%w: %s resolves to %s", ErrDisallowedHost, host, ip)
+			continue
+		}
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("%w: %s has no addresses", ErrDisallowedHost, host)
+	}
+	return nil, lastErr
 }
 
 // ValidateURL checks if the URL is valid and uses an allowed scheme
@@ -121,7 +159,7 @@ func checkHostAllowed(host string) error {
 		return nil
 	}
 
-	ips, err := lookupIP(host)
+	ips, err := resolveHost(host)
 	if err != nil {
 		return fmt.Errorf("%w: cannot resolve %s: %v", ErrDisallowedHost, host, err)
 	}
@@ -131,6 +169,20 @@ func checkHostAllowed(host string) error {
 		}
 	}
 	return nil
+}
+
+func resolveHost(host string) ([]net.IP, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		return []net.IP{ip}, nil
+	}
+	ips, err := lookupIP(host)
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot resolve %s: %v", ErrDisallowedHost, host, err)
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("%w: %s has no addresses", ErrDisallowedHost, host)
+	}
+	return ips, nil
 }
 
 // isPrivateOrInternal reports whether ip belongs to a loopback, private
