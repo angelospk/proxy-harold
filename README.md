@@ -1,5 +1,7 @@
 # Proxy Harold 🚀
 
+<a href="https://deepwiki.com/angelospk/proxy-harold"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
+
 A fast, caching CORS proxy server written in Go. Similar to [corsproxy.io](https://corsproxy.io) but self-hosted.
 
 ## Features
