@@ -1,91 +1,79 @@
-# Proxy Harold 🚀
+# Proxy Harold
 
 <a href="https://deepwiki.com/angelospk/proxy-harold"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
 
-A fast, caching CORS proxy server written in Go. Similar to [corsproxy.io](https://corsproxy.io) but self-hosted.
+A self-hosted caching CORS proxy written in Go. Built as a lightweight alternative to public CORS proxies, with disk-backed caching, per-IP rate limiting, and SSRF protection.
 
 ## Features
 
-- **URL Proxying** - Fetch any HTTP/HTTPS URL
-- **Caching** - BadgerDB for fast key-value storage with TTL
-- **Rate Limiting** - Per-IP token bucket rate limiter
-- **CORS Support** - Enables cross-origin requests from any domain
-- **Graceful Shutdown** - Handles SIGINT/SIGTERM properly
+- **HTTP/HTTPS proxying**: Fetches upstream URLs and returns responses with `Access-Control-Allow-Origin: *`.
+- **BadgerDB caching**: Key-value cache on disk with configurable TTL (`X-Cache: HIT | MISS`).
+- **Per-IP rate limiting**: Token bucket limiter with configurable rate and burst.
+- **SSRF & size guards**: Blocks private/loopback targets (including DNS rebinding checks) and enforces a maximum response size.
+- **Graceful shutdown**: Handles `SIGINT` and `SIGTERM` cleanly.
 
 ## Quick Start
 
 ```bash
-# Build
 go build -o proxy-harold ./cmd/server
-
-# Run
 ./proxy-harold
 ```
 
-Server starts on `http://localhost:8888`
+By default the server listens on `http://localhost:8888`.
 
 ## Usage
 
 ```bash
-# Fetch a URL
+# Proxy a request
 curl "http://localhost:8888/?url=https://api.example.com/data"
 
-# Check if cached (look for X-Cache header)
+# Check cache status
 curl -I "http://localhost:8888/?url=https://api.example.com/data"
+
+# Health check
+curl "http://localhost:8888/health"
 ```
 
-### From JavaScript
+From browser JavaScript:
 
 ```javascript
-// No CORS issues!
-const response = await fetch('http://localhost:8888/?url=https://api.example.com/data');
-const data = await response.json();
+const res = await fetch("http://localhost:8888/?url=https://api.example.com/data");
+const data = await res.json();
 ```
 
 ## Configuration
 
-Set via environment variables:
+All settings are configured via environment variables:
 
 | Variable | Default | Description |
-|----------|---------|-------------|
-| `PORT` | `8888` | Server port |
-| `CACHE_TTL` | `1h` | Cache time-to-live |
-| `CACHE_DIR` | `./cache_data` | BadgerDB storage path |
+| :--- | :--- | :--- |
+| `PORT` | `8888` | HTTP listen port |
+| `CACHE_TTL` | `1h` | Cache entry lifetime |
+| `CACHE_DIR` | `./cache_data` | BadgerDB storage directory |
 | `RATE_LIMIT` | `100` | Requests per second per IP |
-| `RATE_BURST` | `200` | Burst size for rate limit |
-| `FETCH_TIMEOUT` | `30s` | Upstream fetch timeout |
-| `MAX_RESPONSE_SIZE` | `10485760` | Max response size (10MB) |
+| `RATE_BURST` | `200` | Token bucket burst size |
+| `FETCH_TIMEOUT` | `30s` | Upstream request timeout |
+| `MAX_RESPONSE_SIZE` | `10485760` | Maximum response body in bytes (10 MB) |
 
 ## Docker
 
-You can run the proxy using Docker for easy persistence and auto-restarts.
-
-### Using Docker Compose (Recommended)
+Using Docker Compose:
 
 ```bash
-# Start the container in background
 docker-compose up -d
-
-# View logs
 docker-compose logs -f
 ```
 
-### Using Dockerfile
+Or directly with Docker:
 
 ```bash
-# Build
 docker build -t proxy-harold .
-
-# Run
 docker run -p 8888:8888 -v $(pwd)/cache_data:/app/cache_data proxy-harold
 ```
 
-## Cloudflare Tunnel
-
-No TLS needed! Cloudflare handles HTTPS termination.
+If you want HTTPS without managing certificates, put it behind a Cloudflare Tunnel:
 
 ```bash
-# Install cloudflared, then:
 cloudflared tunnel --url http://localhost:8888
 ```
 
@@ -93,36 +81,25 @@ cloudflared tunnel --url http://localhost:8888
 
 ### `GET /?url=<URL>`
 
-Proxies the given URL and returns its content.
+Proxies the target URL and returns its response body and content type.
 
-**Response Headers:**
-- `Access-Control-Allow-Origin: *`
-- `X-Cache: HIT | MISS`
-- `X-RateLimit-Remaining: <number>`
+Response headers include `Access-Control-Allow-Origin: *`, `X-Cache: HIT | MISS`, and `X-RateLimit-Remaining`.
 
-**Error Responses:**
+Errors return JSON:
+
 ```json
 {"error": "message", "code": 400}
 ```
 
 ### `GET /health`
 
-Health check endpoint.
-
-```json
-{"status": "ok"}
-```
+Returns `{"status": "ok"}`.
 
 ## Development
 
 ```bash
-# Run tests
 go test -v ./...
-
-# Run with race detector
 go test -race ./...
-
-# Run server in dev mode
 go run ./cmd/server
 ```
 
